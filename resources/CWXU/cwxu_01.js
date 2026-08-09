@@ -1,5 +1,7 @@
 // 无锡学院（cwxu.edu.cn）拾光课程表适配脚本
-// 基于正方教务学生个人课表页面解析
+// 基于正方教务 V9 学生个人课表接口适配
+
+const COURSE_API_URL = "/jwglxt/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N2151";
 
 const TIME_SLOTS = [
     { number: 1, startTime: "08:00", endTime: "08:45" },
@@ -60,101 +62,6 @@ function parseWeeks(rawText) {
     return Array.from(weeks).sort((left, right) => left - right);
 }
 
-function parseCourseInfo(infoText) {
-    const normalized = String(infoText || "").replace(/（/g, "(").replace(/）/g, ")");
-    const sectionMatch = normalized.match(/\((\d+(?:\s*[-~至]\s*\d+)?节)\)/);
-    if (!sectionMatch) return { sections: [], weeks: [] };
-
-    const sections = parseSections(sectionMatch[1]);
-    const weekText = normalized.replace(sectionMatch[0], "").trim();
-    return { sections, weeks: parseWeeks(weekText) };
-}
-
-function cleanCourseName(rawText) {
-    return String(rawText || "").replace(/[●★○]/g, "").trim();
-}
-
-function cleanLabel(rawText, labelPattern, fallback) {
-    const value = String(rawText || "").replace(labelPattern, "").trim();
-    return value || fallback;
-}
-
-function parseTable() {
-    const $ = window.jQuery;
-    if (!$) return [];
-
-    const courses = [];
-    $("#kbgrid_table_0 td.td_wrap").each((cellIndex, cell) => {
-        const day = Number(String($(cell).attr("id") || "").split("-")[0]);
-        if (!Number.isInteger(day) || day < 1 || day > 7) return;
-
-        $(cell).find(".timetable_con.text-left").each((courseIndex, courseNode) => {
-            const course = $(courseNode);
-            const name = cleanCourseName(course.find(".title font").text() || course.find(".title").text());
-            const infoText = course.find("p").eq(0).find("font").eq(1).text().trim();
-            const position = cleanLabel(course.find("p").eq(1).find("font").text(), /^上课地点[:：]?\s*/, "待定");
-            const teacher = cleanLabel(course.find("p").eq(2).find("font").text(), /^教师\s*[:：]?\s*/, "未知");
-            const { sections, weeks } = parseCourseInfo(infoText);
-
-            if (!name || !sections.length || !weeks.length) return;
-            courses.push({
-                name,
-                teacher,
-                position,
-                day,
-                startSection: sections[0],
-                endSection: sections[sections.length - 1],
-                weeks
-            });
-        });
-    });
-
-    return courses;
-}
-
-function parseList() {
-    const $ = window.jQuery;
-    if (!$) return [];
-
-    const courses = [];
-    $("#kblist_table tbody").each((day, tbody) => {
-        if (day < 1 || day > 7) return;
-
-        let sections = [];
-        $(tbody).find("tr:not(:first-child)").each((rowIndex, row) => {
-            const cells = $(row).find("td");
-            let contentCell;
-            if (cells.length > 1) {
-                sections = parseSections(cells.eq(0).text());
-                contentCell = cells.eq(1);
-            } else {
-                contentCell = cells.eq(0);
-            }
-
-            if (!sections.length) return;
-
-            const fonts = contentCell.find("p font");
-            const name = cleanCourseName(contentCell.find(".title").text());
-            const weeks = parseWeeks(fonts.eq(0).text());
-            const position = cleanLabel(fonts.eq(1).text(), /^上课地点[:：]?\s*/, "待定");
-            const teacher = cleanLabel(fonts.eq(2).text(), /^教师\s*[:：]?\s*/, "未知");
-
-            if (!name || !weeks.length) return;
-            courses.push({
-                name,
-                teacher,
-                position,
-                day,
-                startSection: sections[0],
-                endSection: sections[sections.length - 1],
-                weeks
-            });
-        });
-    });
-
-    return courses;
-}
-
 function removeDuplicates(courses) {
     const uniqueCourses = new Map();
     courses.forEach((course) => {
@@ -172,57 +79,139 @@ function removeDuplicates(courses) {
     return Array.from(uniqueCourses.values());
 }
 
+function parseApiData(jsonData) {
+    if (!jsonData || !Array.isArray(jsonData.kbList)) {
+        throw new Error("教务系统返回的数据格式发生变化，请联系适配器维护者。");
+    }
+
+    const courses = jsonData.kbList.flatMap((rawCourse) => {
+        const name = String(rawCourse.kcmc || "").trim();
+        const teacher = String(rawCourse.xm || "未知").trim() || "未知";
+        const position = String(rawCourse.cdmc || "待定").trim() || "待定";
+        const day = Number(rawCourse.xqj);
+        const sections = parseSections(rawCourse.jcs);
+        const weeks = parseWeeks(rawCourse.zcd);
+
+        if (!name || !Number.isInteger(day) || day < 1 || day > 7 || !sections.length || !weeks.length) {
+            return [];
+        }
+
+        return [{
+            name,
+            teacher,
+            position,
+            day,
+            startSection: sections[0],
+            endSection: sections[sections.length - 1],
+            weeks
+        }];
+    });
+
+    return removeDuplicates(courses).sort((left, right) =>
+        left.day - right.day ||
+        left.startSection - right.startSection ||
+        left.name.localeCompare(right.name)
+    );
+}
+
 function buildCourseConfig(courses) {
     const weeks = courses.flatMap((course) => course.weeks);
     return {
-        semesterTotalWeeks: weeks.length ? Math.max(...weeks) : 20,
+        semesterTotalWeeks: Math.max(...weeks),
         firstDayOfWeek: 1
     };
 }
 
-function detectViewType() {
-    const declaredType = document.querySelector("#shcPDF")?.dataset?.type;
-    if (declaredType === "list" && document.querySelector("#kblist_table")) return "list";
-    if (document.querySelector("#kbgrid_table_0")) return "table";
-    if (document.querySelector("#kblist_table")) return "list";
-    return null;
+function validateYearInput(input) {
+    return /^\d{4}$/.test(String(input || "").trim())
+        ? false
+        : "请输入四位数字的起始学年，例如 2025。";
 }
 
-async function scrapeAndParseCourses() {
-    AndroidBridge.showToast("正在检查页面并解析课程数据...");
-    const tips = "1. 登录无锡学院教务系统\n2. 进入信息查询中的学生个人课表查询\n3. 选择正确的学年、学期并点击【查询】\n4. 确认页面已显示课表\n5. 点击下方【一键导入】";
+function getDefaultAcademicYear() {
+    const now = new Date();
+    return String(now.getMonth() >= 7 ? now.getFullYear() : now.getFullYear() - 1);
+}
 
-    const viewType = detectViewType();
-    if (!viewType) {
-        await window.AndroidBridgePromise.showAlert(
-            "导入失败",
-            `当前页面不是已加载完成的学生课表页面，请检查：\n${tips}`,
-            "确定"
-        );
-        return null;
-    }
+async function promptUserToStart() {
+    return await window.AndroidBridgePromise.showAlert(
+        "无锡学院课表导入",
+        "请先登录无锡学院教务系统。登录成功后可在教务系统任意页面开始导入。",
+        "开始导入"
+    );
+}
 
+async function getAcademicYear() {
+    return await window.AndroidBridgePromise.showPrompt(
+        "选择学年",
+        "请输入学年的起始年份，例如 2025-2026 学年请输入 2025。",
+        getDefaultAcademicYear(),
+        "validateYearInput"
+    );
+}
+
+async function selectSemester() {
+    return await window.AndroidBridgePromise.showSingleSelection(
+        "选择学期",
+        JSON.stringify(["第一学期", "第二学期"]),
+        0
+    );
+}
+
+function getSemesterCode(semesterIndex) {
+    return semesterIndex === 0 ? "3" : "12";
+}
+
+async function fetchCourses(academicYear, semesterIndex) {
+    AndroidBridge.showToast("正在获取课表数据...");
+
+    const requestBody = new URLSearchParams({
+        xnm: academicYear,
+        xqm: getSemesterCode(semesterIndex),
+        kzlx: "ck",
+        xsdm: "",
+        kclbdm: ""
+    });
+
+    let response;
     try {
-        const courses = removeDuplicates(viewType === "list" ? parseList() : parseTable());
-        if (!courses.length) {
-            await window.AndroidBridgePromise.showAlert(
-                "导入失败",
-                `未解析到课程，请确认所选学年学期有课并已点击查询。\n${tips}`,
-                "确定"
-            );
-            return null;
-        }
-
-        return { courses, config: buildCourseConfig(courses) };
+        response = await fetch(COURSE_API_URL, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"
+            },
+            body: requestBody.toString(),
+            credentials: "include"
+        });
     } catch (error) {
-        console.error("CWXU: Parse error", error);
-        await window.AndroidBridgePromise.showAlert(
-            "解析失败",
-            `解析课表时发生错误：${error.message}`,
-            "确定"
-        );
-        return null;
+        throw new Error("无法请求课表，请检查网络并确认已经登录教务系统。");
     }
+
+    if (!response.ok) {
+        throw new Error(`请求课表失败（HTTP ${response.status}）。`);
+    }
+
+    const responseText = await response.text();
+    if (response.redirected || /login_slogin|用户登录|教学管理信息服务平台/.test(responseText)) {
+        throw new Error("登录状态已失效，请重新登录教务系统后再试。");
+    }
+
+    let jsonData;
+    try {
+        jsonData = JSON.parse(responseText);
+    } catch (error) {
+        throw new Error("教务系统未返回有效课表数据，请确认已经登录。");
+    }
+
+    const courses = parseApiData(jsonData);
+    if (!courses.length) {
+        throw new Error("所选学期未查询到课程，请检查学年和学期是否正确。");
+    }
+
+    return {
+        courses,
+        config: buildCourseConfig(courses)
+    };
 }
 
 async function saveCourses(courses) {
@@ -253,27 +242,32 @@ async function saveOptionalSettings(config) {
 }
 
 async function runImportFlow() {
-    const confirmed = await window.AndroidBridgePromise.showAlert(
-        "无锡学院课表导入",
-        "请先登录教务系统，进入学生个人课表查询页面，选择学年学期并点击查询。",
-        "开始导入"
-    );
+    const confirmed = await promptUserToStart();
     if (!confirmed) {
-        AndroidBridge.showToast("已取消导入。");
+        AndroidBridge.showToast("用户取消了导入。");
         return;
     }
 
-    if (typeof window.jQuery === "undefined") {
-        await window.AndroidBridgePromise.showAlert(
-            "导入失败",
-            "当前页面未加载课表所需组件，请刷新页面或重新进入学生个人课表查询。",
-            "确定"
-        );
+    const academicYear = await getAcademicYear();
+    if (academicYear === null) {
+        AndroidBridge.showToast("导入已取消。");
         return;
     }
 
-    const result = await scrapeAndParseCourses();
-    if (!result) return;
+    const semesterIndex = await selectSemester();
+    if (semesterIndex === null || semesterIndex < 0) {
+        AndroidBridge.showToast("导入已取消。");
+        return;
+    }
+
+    let result;
+    try {
+        result = await fetchCourses(String(academicYear).trim(), semesterIndex);
+    } catch (error) {
+        console.error("CWXU: Fetch or parse error", error);
+        await window.AndroidBridgePromise.showAlert("导入失败", error.message, "确定");
+        return;
+    }
 
     const saved = await saveCourses(result.courses);
     if (!saved) return;

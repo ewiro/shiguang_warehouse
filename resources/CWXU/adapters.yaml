@@ -6,4 +6,4 @@ adapters:
     asset_js_path: "cwxu_01.js"
     import_url: "https://jwgl.cwxu.edu.cn/jwglxt/xtgl/login_slogin.html"
     maintainer: "ewiro"
-    description: "无锡学院正方教务系统适配，登录后进入学生个人课表查询页面，选择学年学期并查询后即可导入。"
+    description: "无锡学院正方教务系统适配，登录后选择学年和学期即可通过教务接口导入课表。"
